@@ -1,234 +1,157 @@
-# MiniGame Stabilization Project — Audit
+# MiniGame Stabilization Project — Phase A Audit
 
-Status: **Initial code audit; no game-logic changes made in this document commit.**
+**Audit date:** 2026-11-02  
+**Audited base:** `main` at `e699cf53098ce9e499507efbe52e746901e2e14d`  
+**Scope:** Current mini-game engine, test inventory, CI evidence, and outstanding PR disposition.  
+**Audit-only rule:** This update changes documentation only. No gameplay or UI implementation is changed.
 
-Scope: `minigame/minigame.js`, `minigame/rules.js`, and `minigame/pots.js` on `main` at the time of this audit. This document records observed implementation separately from intended invariants. A behavior is not considered verified merely because it appears correct by inspection.
+## Executive result
 
-## 0. Domain Model
+Phase A's repository inventory and PR triage are complete. The earlier audit was stale: multiple test suites and fixes landed on `main` after its initial draft. Those tests are now mapped below.
 
-### Concepts and ownership
+The latest observed GitHub Actions `verify` run for the audited `main` commit completed successfully on 2026-10-26 (run attempt 2). All seven workflow steps passed:
+- `node ci/verify.js`
+- `node ci/browser-verify.js`
+- `node tests/analysis-minigame-bridge.test.cjs`
+- `node tests/minigame-ev-active.test.cjs`
+- `node tests/minigame-ev-boundaries.test.cjs`
+- `node tests/minigame-chip-conservation.test.cjs`
+- Setup / checkout / Node setup also succeeded.
 
-| Concept | Meaning | Current owner / representation | Notes |
+This is CI evidence for the audited commit, not a fresh local execution during this audit and not physical-device QA. The latest main commit remains 2026-10-17; the Actions rerun does not mean application code changed on 2026-10-26.
+
+**Phase A disposition:** inventory complete; test evidence reconciled; PR #29 reviewed and classified as unsafe to merge wholesale. Phase A does not certify the engine as fully proven. The remaining high-value gaps are listed under Open verification work and should be addressed in Phase B before claiming P0 stability.
+
+## 1. Current repository and test inventory
+
+### Main files
+
+| File | Responsibility | Audit note |
+|---|---|---|
+| `minigame/minigame.js` | Runtime game loop, player actions, CPU scheduling, lifecycle, rendering | Mutable state object `A`; async CPU callbacks use epoch/hand/actor guards. |
+| `minigame/rules.js` | Pure state-transition predicates and seat selection | Small pure helper module; partially covered by `ci/verify.js`. |
+| `minigame/pots.js` | Pure contribution-layer and payout calculation | Returns awards and accounting totals; callers apply awards. |
+| `minigame/ev.js` | Separate mini-game heuristic action-EV display | Not Solver/GTO and not an action recommendation. |
+| `minigame/bet-sizing.js` | Contextual bet sizing presets | Covered by active EV / bet-sizing tests. |
+| `engine.js` | Shared hand evaluator | Do not change as part of mini-game-only repairs unless a reproducible evaluator defect is found. |
+
+### Automated test inventory
+
+| Command / file | Verified scope |
+|---|---|
+| `ci/verify.js` | Core evaluator golden cases, full five-card hand distribution, exact enumeration, equity conservation, input-state round trips, cache, mini-game pot settlement fixtures, pure mini-game state predicates, and EV arithmetic. |
+| `ci/browser-verify.js` + `ci/browser-verify.html` | Headless Chromium smoke test; core calculator interactions, glossary filtering, imported mini-game river settlement, stack conservation in the browser, fresh-hand completion, and transition to Hand #2. |
+| `tests/analysis-minigame-bridge.test.cjs` | Analysis-to-game import contract and related source-level assertions. |
+| `tests/minigame-ev-active.test.cjs` | Active EV output, hand labels, bet-sizing presets, and suppression of unsupported multiway aggressive-EV rows. |
+| `tests/minigame-ev-boundaries.test.cjs` | Exact river equity, eligible-pot calculation, folded contributions, all-in responders, short-stack calls, and duplicate-card rejection. |
+| `tests/minigame-chip-conservation.test.cjs` | Current-page integration harness; showdown/fold-win settlement, imported pot accounting, CPU raise/call/re-raise execution, full-raise reopening, short all-in non-reopening, deterministic CPU decision sampling, and 32-hand CPU-vs-CPU regression simulation. |
+
+The workflow is defined in `.github/workflows/verify.yml`. It runs the seven commands above on pushes and pull requests targeting `main`.
+
+## 2. Invariant-to-test mapping
+
+Status labels:
+- **Covered:** a deterministic assertion directly exercises the behavior.
+- **Partial:** relevant tests exist, but do not exhaust the lifecycle or boundary conditions.
+- **Not covered:** no direct automated test was found in the current inventory.
+- **Code guard only:** implementation contains a guard, but no test was found that deliberately invalidates it.
+
+| Invariant / behavior | Evidence on main | Status | Remaining limitation |
 |---|---|---|---|
-| Tournament | Entire multi-hand session | Global state object `A` in `minigame.js` | No dedicated Tournament class/state type yet. |
-| Hand | One deal through fold-win or showdown | Fields on `A`: `handNo`, `handOver`, `hand` data on each player, `awards` | Hand state and tournament state are interleaved. |
-| Street | Preflop, flop, turn, river | `A.street` | Street progression is implemented by `street()`. |
-| Action | Player decision and its state mutation | `act(seat, action, amount)` | Also writes history and advances the actor pointer. |
-| Player | Seat, cards, stack and hand flags | Objects in `A.players` | Includes `seat`, `stack`, `out`, `fold`, `allin`, `contrib`, `showdownScore`. |
-| Stack | Chips available to a player | `player.stack` | Modified by blinds, contributions and awards. |
-| Street contribution | Chips put in during the current betting round | `A.roundBet[seat]` | Reset on street change. |
-| Hand contribution | Total chips committed during this hand | `player.contrib` | Reset in `resetHand()`; cleared at hand end. |
-| Pot | Chips currently committed and not yet awarded | `A.pot` | Incremented by `blind()` / `contribute()`; cleared after settlement. |
-| Seed / dead pot | Initial pot supplied by analysis-to-game bridge | `A.basePot` | Added to the initial `A.pot`; passed separately to `settle()`. Must be treated as an explicit external chip source in conservation accounting. |
-| Side pot | Contribution layer created by unequal total contributions | Derived inside `DealMiniGamePots.settle()` from `contrib` levels | Not persisted as a separate state object. |
-| Board | Shared community cards | `A.board` | Grows from 0 to 3, 4, then 5 cards. |
-| Hole cards | Two private cards per player | `player.hand` | CPU visibility is a UI rule; card identity remains in state. |
-| Button / dealer | Seat with button priority | `A.dealer` | Tournament-level position, advanced at new hand. |
-| Acting player | Seat expected to act next | `A.actor` | Mutable cursor; validity depends on player flags and round state. |
-| Award | Chips returned to winners | `A.awards`, computed by `settle()` or fold-win | `settle()` returns awards without mutating stacks; caller applies them. |
+| Chip conservation in pure pot settlement | `ci/verify.js:testMiniGamePotConservation` | Covered for fixed fixtures | No property-based sweep over arbitrary contribution vectors. |
+| Main pot / multiple side-pot layers | Fixed 2-layer and 3-layer fixtures with exact per-seat awards | Covered | More randomized small-state combinations would improve confidence. |
+| Folded contributors cannot win | Folded player fixtures and dead-side-pot fixture | Covered for fixtures | Invalid / degenerate score inputs are not exhaustively defined. |
+| Uncalled unique highest contribution is refunded | Matched and folded unmatched-contribution fixtures | Covered for fixed fixtures | Multi-way unusual contribution distributions remain candidates for broader property tests. |
+| Odd-chip split and dealer-relative priority | Exact tie and clockwise dealer-priority fixtures | Covered | Other seat counts / irregular seat numbering are not exhaustively enumerated. |
+| Imported seed pot is included exactly once at showdown | Current mini-game integration test and browser settlement test | Covered for tested showdown path | Imported seed-pot fold-win path is not separately isolated as a dedicated assertion. |
+| Fold-win awards pot and clears it | Current mini-game integration test | Covered for tested path | Repeated/re-entrant settlement is not directly tested. |
+| CPU full raise reopens action | Integration test executes CPU raise, call, and re-raise | Covered for fixture | Complex multi-raise sequences are not exhaustively enumerated. |
+| Short all-in does not reopen prior actor's raise right | Integration test with exact 200-chip short increment | Covered for fixture | Multiple consecutive short all-ins / cumulative reopening cases need more coverage. |
+| Round completion / fold-win predicate / all-in predicate | Pure helper assertions in `ci/verify.js` | Partial | These do not fully prove runtime actor progression through all streets. |
+| All-in runout to showdown | Pure `allInRunout` / `nextActionSeat` assertions; full-hand simulation may encounter all-ins | Partial | No isolated deterministic integration scenario forces all players with chips committed through flop, turn, river, then settlement. |
+| Actor validity and progression | Full-hand simulation and action tests | Partial | No exhaustive table-driven transition matrix across folds, all-ins, skipped seats, short calls and streets. |
+| Stale CPU timeout protection | `A.epoch`, hand number, actor and lifecycle guards in callback | Code guard only | No deterministic test invalidates a pending callback via restart/import/next-hand and proves it is inert. |
+| Tournament completion / elimination | `nextHand()` and `finish()` paths inspected | Not covered directly | No deterministic multi-hand test proving one survivor ends the tournament and prevents another deal. |
+| No negative / non-integer chip values for every mutation | Legal action paths and conservation assertions | Partial | No common runtime assertion or test after every possible action and malformed external state. |
+| Card uniqueness and valid board lengths | Bridge validation, evaluator and normal-deck simulation | Partial | No comprehensive current-game integration test for corrupted import payload / deck exhaustion. |
+| Repeated lifecycle call cannot pay twice | Guards in `advance()`, `human()`, and hand lifecycle | Partial | Direct repeated showdown/fold-win and stale callback cases are not comprehensively tested. |
 
-### Ownership assessment
+## 3. Current code observations
 
-The state is currently a single mutable object, but not yet a strict canonical-state boundary: UI rendering reads `A`, while gameplay functions mutate its fields directly. `act()` combines legality checks, chip movement, action history and actor advancement. This is an audit finding about responsibility boundaries, not by itself a confirmed runtime defect.
+### State ownership
 
-## 1. State Inventory
+The game remains centered on one mutable state object `A`. Runtime ownership is understandable but not strictly isolated:
+- `act()` validates and mutates action state, chips, history and actor position.
+- `advance()` coordinates fold-win, round completion, street progression and CPU scheduling.
+- `street()` changes the board and resets street-level betting state.
+- `showdown()` evaluates hands, invokes settlement, applies awards and closes the hand.
+- `nextHand()` performs elimination checks and starts the next hand.
 
-| Field | Logical owner | Main writers | Main readers / consumers | Audit note |
-|---|---|---|---|---|
-| `A.street` | Hand | `resetHand()`, `startImported()`, `street()` | `advance()`, `ai()`, bet sizing, render | Transition state and UI label share one field. |
-| `A.handNo` | Tournament | `resetHand()`, `startImported()` | render, CPU/EV seeds, async guards | Verify imported hand numbering and new-hand increments. |
-| `A.dealer` | Tournament | `resetHand()`, `startImported()`, initial setup | blind assignment, action order, odd-chip priority | Heads-up and elimination cases need tests. |
-| `A.actor` | Hand / betting round | `resetHand()`, `startImported()`, `act()`, `street()`, `advance()` | `advance()`, `human()`, render, EV | Must always be valid when a human action is requested. Sentinel `-1` is used when no action seat exists. |
-| `A.acted[]` | Betting round | `resetHand()`, `street()`, `act()` | `Rules.roundComplete()`, `advance()` | Must be consistent with current bet after bets, raises and short all-ins. |
-| `A.currentBet` | Betting round | `resetHand()`, `startImported()`, `act()`, `street()` | legal actions, AI, round completion, UI | Represents the highest street contribution that must be matched. |
-| `A.lastRaise` | Betting round | `resetHand()`, `startImported()`, `act()`, `street()` | minimum raise calculation, AI, bet controls | Short all-in and reopening action rights need explicit tests. |
-| `A.roundBet[]` | Betting round | `blind()`, `contribute()`, `street()`, `resetHand()`, `startImported()` | legality, call amount, round completion, EV | Per-street amount; not the same as total hand contribution. |
-| `player.contrib` | Hand / player | `blind()`, `contribute()`, reset/end-hand paths | side-pot settlement, EV | Contribution layers must reconcile with the pot. |
-| `player.stack` | Tournament / player | setup, `blind()`, `contribute()`, settlement awards, fold-win | legality, elimination, render | Must never be negative. |
-| `player.fold/allin/out` | Hand or tournament status | `act()`, `resetHand()`, `nextHand()`, setup | rules, action legality, contenders, UI, settlement | Distinguish hand-folded, hand-all-in and tournament-eliminated states. |
-| `A.pot` | Hand | `blind()`, `contribute()`, imported setup, settlement/end paths | fold-win, EV, render | Includes `basePot` for imported postflop scenarios. |
-| `A.basePot` | Imported scenario / hand | `startImported()`, `nextHand()`, `restart()` | `showdown()`, total display message | Must be counted exactly once in settlement totals. |
-| `A.board` | Hand | `resetHand()`, `startImported()`, `street()` | evaluator, EV, render | Legal lengths are 0, 3, 4, 5. |
-| `A.handOver` | Hand lifecycle | `resetHand()`, `startImported()`, `endHand()`, `nextHand()` | `advance()`, UI, card reveal | A completed hand must not accept more actions. |
-| `A.finished` | Tournament lifecycle | setup/restart, `finish()` | `advance()`, `human()`, UI | A finished tournament must not create another hand. |
-| `A.pending` / `A.epoch` | Async CPU scheduling | `advance()`, reset/new-hand/import paths | CPU timeout callback | Stale callbacks must not mutate a newer hand. |
-| `A.awards` | Hand result | fold-win and `showdown()` | render / payout summary | Sum of awards must equal the distributable pot. |
+This is a maintainability concern, not a confirmed runtime defect. Avoid a broad state-management refactor unless a test demonstrates that a smaller boundary repair is insufficient.
 
-## 2. State Transition
+### Pot accounting
 
-### Intended lifecycle
+`pots.js` now refunds a unique highest unmatched contribution before deriving contribution layers. It returns `awards`, `distributed`, and `contributed`; it does not mutate stacks.
 
-```mermaid
-flowchart TD
-  S[Start / Import Scenario] --> P[Preflop Betting]
-  P -->|One contender remains| F[Fold Win]
-  P -->|Round complete, players can act| FL[Flop Betting]
-  FL -->|One contender remains| F
-  FL -->|Round complete| T[Turn Betting]
-  T -->|One contender remains| F
-  T -->|Round complete| R[River Betting]
-  R -->|One contender remains| F
-  R -->|Round complete| SD[Showdown]
-  P -->|No actionable players, multiple contenders| RUN[Run out board]
-  FL -->|No actionable players, multiple contenders| RUN
-  T -->|No actionable players, multiple contenders| RUN
-  RUN -->|Board reaches five cards| SD
-  F --> END[Hand End]
-  SD --> END
-  END -->|One tournament player remains| WIN[Tournament End]
-  END -->|Two or more remain| NEXT[Next Hand]
-  NEXT --> P
-```
+Important remaining audit point: the settlement helper contains fallback handling for unallocated layers. There is no universal assertion inside the helper that `distributed === contributed` for every possible malformed input. Fixed valid-game fixtures assert exact conservation, but malformed states with no eligible winner or missing score entries are not fully specified. Phase B should decide whether such inputs are impossible by contract and rejected at the boundary, or handled by an explicit rule. Do not silently broaden fallback behavior.
 
-This diagram is the intended lifecycle model; exact behavior and every edge still require tests. In particular, an all-in runout may traverse multiple streets automatically without betting actions.
+### CPU scheduling and actor lifecycle
 
-### Observed call chain
+The runtime increments `A.epoch` during hand reset, imported-scenario setup and next-hand transitions. A scheduled CPU callback captures epoch, hand number and actor, and returns without acting if any captured value is stale or the hand/tournament has ended.
 
-- Human control calls `human(action)` → `act(0, action, amount)` → `advance()`.
-- CPU scheduling occurs inside `advance()`; a timeout invokes `ai(player)`, then `act()`, then `advance()` again.
-- `advance()` checks fold-win and `Rules.roundComplete(A)`; it then calls `street()` or `showdown()`, otherwise resolves the next action seat.
-- `street()` deals the next board segment, resets street-level betting fields, selects the next action seat, renders and calls `advance()`.
-- `showdown()` evaluates hands, calls `DealMiniGamePots.settle()`, applies awards to player stacks, sets `A.pot = 0`, then calls `endHand()`.
-- `foldWin()` awards the full current `A.pot` to the only remaining contender, clears the pot and calls `endHand()`.
-- `endHand()` clears per-player contributions and all-in flags, sets `handOver = true` and renders.
-- `nextHand()` marks zero-stack players out, checks tournament completion, then starts the next hand.
+This is a useful implementation guard. It is not yet proof that every asynchronous invalidation path is correct because no targeted regression test was found for stale callbacks.
 
-### Transition audit questions
+## 4. Pull request disposition
 
-1. Can `advance()` recurse or return without either requesting a valid human action, scheduling a CPU action, progressing the street, or ending the hand?
-2. Can `A.actor` point to a folded, all-in, eliminated or already-acted player while `A.awaiting` is true?
-3. After a full raise, are all players who owe action marked as needing to act again?
-4. After a short all-in raise, are action-reopening rules correct for players who already acted?
-5. Does round completion handle a player who is all-in and has unmatched chips, as well as the case where all remaining contenders are all-in?
-6. Are stale CPU timeouts prevented from acting after hand reset, import, restart or tournament end?
-7. Does a hand with one contender end immediately, regardless of street or remaining board cards?
+### PR #30 — audit documentation
 
-## 3. Hand Completion Rules
+[PR #30](https://github.com/menosgrande/DealScope/pull/30) remains a documentation-only draft. This file updates the initial audit to reflect the actual test inventory and current main state. No runtime logic is changed by this PR.
 
-| Condition | Intended outcome | Current implementation path | Verification status |
-|---|---|---|---|
-| Only one non-folded, non-eliminated contender remains | Award current pot to that contender; end hand | `advance()` → `foldWin()` | Code path observed; tests not yet inventoried. |
-| River betting round completes with multiple contenders | Evaluate hands and settle all pots | `advance()` → `showdown()` | Code path observed; payout invariants need tests. |
-| Multiple contenders remain but no player can act (all are all-in or otherwise inactive) | Run out remaining board cards, then showdown | `Rules.allInRunout()` / `advance()` / `street()` | Edge cases need tests, including mixed all-in and folded players. |
-| Tournament has one non-eliminated player | End tournament; do not deal another hand | `nextHand()` → `finish()` | Code path observed; tests not yet inventoried. |
-| Player stack reaches zero after a hand | Mark player eliminated before next hand | `nextHand()` | Verify timing and all-in winner cases. |
+### PR #29 — desktop layout and opponent-card visibility
 
-A hand ending and a tournament ending are separate transitions. `handOver` must prevent further actions for the current hand; `finished` must prevent future hands.
+[PR #29](https://github.com/menosgrande/DealScope/pull/29) is **not safe to merge wholesale**.
 
-## 4. Settlement Rules
+Evidence:
+- PR head: `73086bf1620513af4afb82b8e73e4da63da77775`.
+- Audited main: `e699cf53098ce9e499507efbe52e746901e2e14d`.
+- The branches diverged from `b80ef41`; PR branch is 3 commits ahead and 3 behind main.
+- GitHub reports `mergeable=false` / `mergeable_state=dirty`.
+- The layout CSS in the PR targets the older three-column / player-seat structure. Main has since adopted the play-first board/history/action/analysis layout, so those CSS overrides must not be transplanted without a fresh design pass.
+- The PR's opponent-card reveal condition is still a useful isolated candidate: it reveals opponents only at showdown when at least two non-folded, non-eliminated players remain. The current main branch still uses the simpler `handOver && !fold` visibility rule and does not include the PR's `out` exclusion.
+- The PR's `data-seat` / `aria-label` attributes are also absent from current main and may be reconsidered separately.
 
-### Observed settlement flow
+Disposition: do not merge PR #29 as-is. During the later UI phase, extract the card-reveal rule and accessibility labels into a small change with direct browser assertions, then close or supersede PR #29. The desktop CSS must be redesigned against current main rather than copied.
 
-1. `showdown()` evaluates `hand + board` for every player with `!out` (this includes folded players in the score list).
-2. It calls `DealMiniGamePots.settle(all, scores, A.basePot || 0, A.dealer)`, where `all` is every non-eliminated player.
-3. `settle()` derives contribution levels from positive `player.contrib` values. For each layer, participants are players whose contribution reaches that level; eligible winners are participants with `!fold`.
-4. `settle()` splits each layer among the best-scoring eligible players and uses dealer-relative ordering for odd chips.
-5. `settle()` returns `awards`, `distributed`, `contributed` and `potCount`. It does not directly mutate stacks.
-6. `showdown()` applies awards to stacks, builds the result message, sets `A.pot = 0` and ends the hand.
-7. Fold-win bypasses `settle()` and awards all of `A.pot` directly to the sole contender.
+## 5. Open verification work for Phase B
 
-### Settlement responsibilities
+These are the remaining high-value automated checks identified by this inventory, not confirmed bugs:
 
-Desired separation:
-- Hand evaluation determines each eligible player's hand score.
-- Pot settlement determines eligible winners for each contribution layer and the amount each receives.
-- The hand lifecycle applies returned awards and closes the hand.
+1. **Actor progression matrix:** deterministic multi-seat sequences across preflop/flop/turn/river with check, call, fold, full raise, short all-in and multiple short all-ins. Assert actor validity whenever `awaiting` is true.
+2. **All-in runout integration:** force two or more live contenders to be all-in before the river; prove the board reaches five cards and exactly one settlement occurs.
+3. **Stale CPU callback:** schedule a CPU action, invalidate it by imported scenario / restart / next hand, then run the pending callback and assert no state mutation.
+4. **Tournament completion:** drive a deterministic sequence to one surviving player; assert `finished`, no new hand, and no additional awards.
+5. **Settlement input contract:** test malformed contribution / missing-score / empty-eligible inputs and document whether they are rejected or resolved. Require exact conservation for every accepted input.
+6. **Action-level chip accounting:** assert nonnegative integer stack, pot, contribution and street-bet values after blinds, calls, bets, raises, all-ins, folds and settlement.
+7. **Lifecycle idempotency:** prove a completed hand cannot be settled or paid a second time through any reachable public transition.
 
-Current code keeps these responsibilities in separate functions, but `showdown()` currently performs evaluation, calls settlement, applies awards, formats result text and clears the pot. This is a boundary to keep small and testable; not yet classified as a defect.
+Priority order: 1–4 first, then 5–7. Keep fixes minimal and test-led.
 
-### High-priority settlement checks
+## 6. Phase A exit assessment
 
-- Sum of all awards equals the full distributable pot, including the imported seed pot exactly once.
-- Every award is a nonnegative integer; every award recipient is eligible to win the corresponding pot layer.
-- Folded players contribute to pot layers but cannot win them.
-- Side-pot eligibility is layer-specific; a player can win a lower layer without being eligible for a higher one.
-- Ties split each layer independently; odd chips follow one explicit and tested priority rule.
-- Uncalled excess contributions are returned or allocated according to a documented rule; they must not silently disappear or be awarded to an ineligible player.
-- Missing scores, empty eligible sets, malformed contributions and unusual dead-pot inputs must fail safely or be handled by an explicit rule, not silently mask a mismatch.
-- `distributed === contributed` must be a required postcondition, not merely a best-effort correction.
+| Phase A requirement | Result |
+|---|---|
+| Latest main and relevant source inventory | Complete |
+| Existing test commands identified | Complete |
+| CI result checked against exact commit | Complete: all workflow steps passed on audited main commit |
+| Existing tests mapped to invariants | Complete; coverage levels and gaps recorded |
+| Observed code guards separated from tested guarantees | Complete |
+| PR #29 re-evaluated against current main | Complete: do not merge as-is; isolate useful logic later |
+| Runtime code modified | No |
+| Remaining work handed to Phase B | Complete |
 
-## 5. Invariants
-
-These are proposed acceptance conditions. They are not claimed to be enforced by the current code.
-
-### Mathematical invariants
-
-1. **Chip conservation:** for a normal hand, `sum(player.stack) + A.pot` equals the initial chips in play. For imported scenarios, the accounting baseline must explicitly include the injected seed pot; do not compare against player stacks alone.
-2. **Nonnegative values:** every stack, pot, contribution, street contribution and award amount is a finite nonnegative integer.
-3. **Contribution accounting:** the current pot equals the seed pot plus chips contributed during the current hand, before settlement.
-4. **Distribution completeness:** `sum(awards.amount) === distributablePot`; settlement must not underpay, overpay or fabricate chips.
-5. **Post-settlement:** `A.pot === 0`; awards have been applied once; per-hand contributions are cleared only after settlement is complete.
-6. **Side-pot accounting:** sum of all side-pot layers plus dead/seed pot equals total chips to distribute, after any explicitly defined return of unmatched contributions.
-7. **Card validity:** no duplicate known cards; board length is 0, 3, 4 or 5; each dealt hand has two valid distinct cards.
-8. **Integer accounting:** chips are integral; splitting and odd-chip handling preserve the total exactly.
-
-### Game invariants
-
-1. When `A.awaiting === true`, `A.actor` identifies an existing player who is not out, folded or all-in and whose action is currently legal.
-2. A folded, all-in or eliminated player cannot take a new action.
-3. A player with zero stack cannot make a new wager; any remaining response is constrained by the legal short-call/all-in rules.
-4. A betting round cannot complete while an actionable player still owes a response or has not acted at the current contribution level.
-5. A completed hand cannot accept actions; a finished tournament cannot start another hand.
-6. With one contender remaining, the hand ends without requiring a showdown.
-7. If multiple contenders remain and no one can act, the board runs out to five cards before showdown.
-8. A player cannot receive chips from a pot layer for which they are not eligible.
-9. CPU asynchronous callbacks from an older hand cannot mutate the current hand.
-10. Exactly one hand lifecycle transition should be in progress at a time; repeated calls to advance/end-hand paths must not award chips twice.
-
-## 6. Test Coverage
-
-The repository's complete test inventory has **not yet been established** in this initial document pass. Do not interpret “not yet inventoried” as proof that no test exists. Before implementation repairs, locate the existing test commands and map every relevant test to the invariants below.
-
-| Invariant / behavior | Existing test evidence at audit start | Required coverage | Status |
-|---|---|---|---|
-| Chip conservation across actions | Not yet inventoried | Check after blind, call, bet, raise, all-in, fold-win, showdown and next hand | Unknown |
-| Acting-seat validity | Not yet inventoried | Table-driven action sequences, including skipped seats and all-ins | Unknown |
-| Round completion / street progression | `rules.js` exposes pure helpers; test coverage not confirmed | Preflop → flop → turn → river, checks, calls, raises and short all-ins | Unknown |
-| All-in runout | Not yet inventoried | Two or more contenders all-in on each street; folded players mixed in | Unknown |
-| Fold-win settlement | Code path observed; automated coverage not confirmed | One contender remains on each street; pot awarded exactly once | Unknown |
-| Main pot and side pots | `pots.js` has layered contribution settlement; test coverage not confirmed | Three-plus contribution levels, folded contributors, ties per layer | Unknown |
-| Split pot / odd chips | Odd-chip ordering implemented in `pots.js`; test coverage not confirmed | Even split, odd split, dealer and non-dealer ties | Unknown |
-| Settlement completeness | `settle()` returns `distributed` and `contributed`; test coverage not confirmed | Assert equality, not merely that the payout is at least a target | Unknown |
-| Seed pot / imported scenario | `basePot` and `pot` both used; automated coverage not confirmed | Preflop and postflop imports; fold-win and showdown; no double count | Unknown |
-| Tournament finish | Code path observed; test coverage not confirmed | One survivor; zero-stack elimination; no new hand after finish | Unknown |
-| Stale CPU callback | Epoch/hand/actor guards present; test coverage not confirmed | Restart/import/next-hand before timeout callback | Unknown |
-| Card uniqueness and board lengths | Import payload validator exists; broader deal coverage not confirmed | Duplicate cards, invalid lengths, deck exhaustion guards | Unknown |
-
-Test implementation should favor pure unit tests for `rules.js` and `pots.js`, then integration tests for `minigame.js` transitions. Avoid tests that merely duplicate implementation logic; assert externally meaningful invariants and known poker outcomes.
-
-## 7. Defect Candidates
-
-Classification is intentionally conservative: a candidate is not a confirmed defect until a test or reproducible trace demonstrates a violation.
-
-| Candidate | Initial status | Why inspect it | Evidence needed |
-|---|---|---|---|
-| Acting-player progression across `act()`, `advance()`, `roundComplete()` and `street()` | Suspected | Several functions share responsibility for the actor cursor and action-completion flags. | Deterministic action-sequence tests and actor trace. |
-| `basePot` / `pot` / `contrib` accounting | Suspected | Imported postflop scenarios seed both `A.pot` and `A.basePot`; settlement receives `basePot` separately and adds hand contributions. | Conservation tests for imported fold-win and showdown paths. |
-| Side-pot distribution completeness | Suspected | Settlement has fallback allocation when distributed chips are short. A fallback can hide a malformed layer/eligibility calculation instead of exposing it. | Layer-by-layer expected payouts, including folded contributors and ties. |
-| Uncalled excess contribution handling | Unknown | Layer construction is contribution-level based; verify that excess chips are returned or allocated according to an explicit rule. | Unequal all-in stacks and a larger bet not called by any opponent. |
-| Short all-in raise and action reopening | Suspected | `raiseLocked`, `acted` and minimum-raise state are updated in multiple branches. | Tests for full raise, short raise, multiple short raises and players who already acted. |
-| All-in runout with no actionable seats | Suspected | `roundComplete()` uses active-player state and `advance()` also has a separate all-in runout branch. | Test every street with two or more contenders and no active players. |
-| Tournament completion / elimination timing | Unknown | Zero stacks are marked out in `nextHand()`; end-of-hand state and winner selection are separate paths. | Full multi-hand tests through one remaining player. |
-| Settlement fallback with no eligible winner / missing score | Unknown | `settle()` has fallback allocation paths for unallocated pots and a final completeness correction. | Explicit behavior tests for invalid or degenerate inputs. |
-
-## 8. Repair Plan
-
-1. **Complete inventory:** locate current test scripts and CI workflows; record the exact commands and results. Do not modify game logic during this step.
-2. **Write deterministic failing tests:** begin with actor progression, seed-pot conservation and side-pot distribution completeness.
-3. **Repair the smallest failing layer:** prefer `rules.js` for pure transition rules and `pots.js` for pure settlement rules. Touch `minigame.js` only when the integration boundary is responsible.
-4. **Run targeted and full regression tests:** preserve all existing checks; report exact command and outcome.
-5. **Run deterministic playthrough scenarios:** normal fold-win, check-down showdown, multiway pot, short all-in, multiway side pots, split pot/odd chip, imported scenario and tournament finish.
-6. **Re-evaluate PR #29:** keep it open and undecided during the logic audit. After the engine stabilizes, rebase/recheck the layout changes and verify card visibility plus desktop/mobile layout against the updated main branch.
-7. **UI re-evaluation:** only after the engine, transitions, settlement and regression checks are stable.
-
-### Exit criteria
-
-- Every proposed invariant is mapped to an automated test or a clearly documented reason it cannot be asserted directly.
-- Chip conservation and settlement completeness are checked after every tested transition and at hand end.
-- No known actor-transition, side-pot or imported-seed-pot failures remain.
-- Full CI and deterministic playthrough scenarios pass.
-- PR #29 is reviewed against the stabilized engine; it is merged, revised or closed based on evidence, not assumed accepted or rejected.
+**Phase A is complete as an audit and inventory phase.** It is not a declaration that P0 engine stability is complete. Phase B must close the explicit verification gaps before the mini-game can be called fully stabilized.
 
 ## Change log
 
-- Initial audit document: documented the current code structure and audit questions only. No runtime logic or UI files changed.
+- Initial audit: source ownership, lifecycle, settlement and proposed invariants.
+- 2026-11-02: reconciled test inventory with current main; verified latest successful GitHub Actions run; mapped invariants to tests; documented remaining coverage gaps; reviewed PR #29 against current main. Documentation only.
