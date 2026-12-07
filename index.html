@@ -19,7 +19,7 @@ html,body{margin:0;background:var(--felt);color:var(--ivory);
   font-family:"Hiragino Sans","Yu Gothic UI","Noto Sans JP",system-ui,sans-serif;
   -webkit-tap-highlight-color:transparent}
 main{max-width:560px;margin:0 auto;padding:16px 14px calc(88px + env(safe-area-inset-bottom));}
-body.picking main{padding-bottom:calc(250px + env(safe-area-inset-bottom));}
+body.picking main{padding-bottom:calc(272px + env(safe-area-inset-bottom));}
 button{font-family:inherit}
 button:focus-visible{outline:2px solid var(--brass);outline-offset:2px}
 
@@ -150,7 +150,7 @@ body.picking .playerGrid{padding-top:8px}
   .boardShuffle{padding:0 8px}
   .boardShuffleText,.boardClearText{display:none}
   #deal .boardShuffleText{display:inline}
-  .playerAction{width:22px;height:24px;font-size:13px}
+  .playerAction{width:32px;height:32px;font-size:13px}
   .randomHandRow>.playerTools{padding-top:0}
   .ctl{grid-template-columns:minmax(0,1fr) auto;gap:8px}
   .seg button{padding:0 7px;font-size:12px}
@@ -169,7 +169,7 @@ body.picking .playerGrid{padding-top:8px}
   .bslots{gap:6px}
   .grpCards{gap:3px}
   .grp .slots{gap:4px}
-  .streetShuffle,.streetClear{width:24px;height:28px;font-size:15px}
+  .streetShuffle,.streetClear{width:32px;height:32px;font-size:15px}
   .bslots .slot{width:38px;height:54px}
   .bslots .slot small{font-size:15px}
 }
@@ -188,6 +188,12 @@ body.picking .playerGrid{padding-top:8px}
 .textureTags{display:flex;align-items:center;justify-content:flex-end;gap:5px;flex-wrap:wrap;margin-top:7px}
 .textureTags[hidden]{display:none}
 #results{margin-top:6px}
+.calcBox{display:flex;align-items:center;gap:8px;margin-top:8px}
+.calcBar{flex:1;height:6px;background:var(--felt2);border-radius:3px;overflow:hidden}
+.calcBar i{display:block;height:100%;background:var(--brass);width:0}
+.calcText{font-size:12px;color:#b5cec4;font-variant-numeric:tabular-nums;white-space:nowrap}
+.calcCancel{height:32px;padding:0 12px;border-radius:16px;border:1px solid var(--line);background:none;color:var(--mute);font-size:12px;font-weight:600}
+.calcCancel:active{background:var(--felt2);color:var(--ivory)}
 details.cats{margin-top:12px;border-top:1px solid var(--line);padding-top:10px}
 details.cats summary{font-size:13px;color:var(--mute);cursor:pointer;text-align:center}
 .catTabs{display:flex;width:100%;gap:4px;margin-top:8px;padding:2px;border:1px solid var(--line);border-radius:17px}
@@ -226,7 +232,7 @@ details.cats summary{font-size:13px;color:var(--mute);cursor:pointer;text-align:
 .potOddsResult div{display:flex;flex-direction:column;align-items:center}
 .potOddsResult b{font-size:22px;line-height:1.05;color:var(--ivory);font-weight:700}
 .potOddsResult span{margin-top:2px;font-size:9px;line-height:1.2;color:var(--mute)}
-.handTools{height:28px;display:flex;justify-content:flex-end;align-items:flex-start;gap:5px;margin-bottom:2px}
+.handTools{height:32px;display:flex;justify-content:flex-end;align-items:flex-start;gap:5px;margin-bottom:2px}
 .playerCardsRow{display:flex;align-items:center;justify-content:center;gap:4px}
 .playerTools{display:flex;flex-direction:column;align-items:center;gap:2px}
 .playerAction{width:36px;height:36px;padding:0;border:1px solid var(--line);border-radius:12px;background:none;color:var(--mute);font-size:14px;display:inline-flex;align-items:center;justify-content:center;line-height:1}
@@ -235,12 +241,12 @@ details.cats summary{font-size:13px;color:var(--mute);cursor:pointer;text-align:
 .randomHandRow>.playerTools{padding-top:18px}
 .boardRow{padding-top:12px}
 .boardMain{min-width:0;flex:1}
-.boardTools{height:28px;display:flex;justify-content:flex-end;align-items:flex-start;gap:5px;margin-bottom:2px}
-.boardShuffle{height:28px;padding:0 9px;border:1px solid var(--line);border-radius:14px;background:none;color:var(--mute);font-size:12px;display:inline-flex;align-items:center;gap:4px}
+.boardTools{height:32px;display:flex;justify-content:flex-end;align-items:flex-start;gap:5px;margin-bottom:2px}
+.boardShuffle{height:32px;padding:0 9px;border:1px solid var(--line);border-radius:14px;background:none;color:var(--mute);font-size:12px;display:inline-flex;align-items:center;gap:4px}
 #boardDeal{font-weight:600}
 .boardShuffle span:first-child{font-size:16px;line-height:1}
 .boardShuffle:active,.boardClear:active{transform:scale(.97)}
-.boardClear{height:28px;padding:0 9px;border:1px solid var(--line);border-radius:14px;background:none;color:#d9a3ad;font-size:12px;display:inline-flex;align-items:center;gap:4px}
+.boardClear{height:32px;padding:0 9px;border:1px solid var(--line);border-radius:14px;background:none;color:#d9a3ad;font-size:12px;display:inline-flex;align-items:center;gap:4px}
 .boardClear span:first-child{font-size:16px;line-height:1}
 .srOnly{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}
 #toast{position:fixed;right:12px;bottom:calc(64px + env(safe-area-inset-bottom));z-index:7;display:flex;align-items:center;
@@ -248,6 +254,7 @@ details.cats summary{font-size:13px;color:var(--mute);cursor:pointer;text-align:
 #toast[hidden]{display:none}
 body.picking #toast{bottom:calc(216px + env(safe-area-inset-bottom))}
 #toast button{height:32px;padding:0 11px;border-radius:16px;border:1px solid var(--line);background:#0a211a;color:var(--mute);font-size:12px;font-weight:600;box-shadow:0 2px 8px rgba(0,0,0,.16)}
+#toastMsg.notice{position:static;width:auto;height:auto;margin:0;overflow:visible;clip:auto;white-space:normal;padding:8px 12px;border:1px solid var(--line);border-radius:16px;background:#0a211a;color:var(--ivory);box-shadow:0 2px 8px rgba(0,0,0,.16)}
 #toast button:active{background:var(--felt2);color:var(--ivory)}
 .bridgeActions{margin:14px 0 8px;text-align:center}
 .bridgeActions button{width:100%;min-height:42px;padding:8px 14px;border:1px solid var(--brass);border-radius:10px;background:var(--felt2);color:var(--ivory);font-size:13px;font-weight:700}
@@ -269,7 +276,7 @@ body.picking #open{display:none}
 .phead button{height:32px;border-radius:16px;border:1px solid var(--line);background:none;color:var(--mute);padding:0 10px;font-size:13px}
 .phead #close{width:auto;background:var(--brass);color:var(--ink);border:0;font-size:13px;font-weight:700}
 #grid{display:grid;grid-template-columns:repeat(13,1fr);gap:3px;max-width:560px;margin:0 auto}
-#grid button{height:36px;padding:0;border-radius:5px;border:0;background:var(--ivory);color:var(--ink);
+#grid button{height:40px;padding:0;border-radius:5px;border:0;background:var(--ivory);color:var(--ink);
   font-size:13px;font-weight:700;line-height:1}
 #grid button.s0{color:var(--c0)} #grid button.s1{color:var(--c1)} #grid button.s2{color:var(--c2)} #grid button.s3{color:var(--c3)}
 #grid button:disabled{opacity:.18}
@@ -367,7 +374,7 @@ details.dev summary{font-size:12px;color:var(--mute)}
   <div id="players"></div>
   <div id="board"></div>
   <button id="open" aria-label="カードを選ぶ">カードを選ぶ <span aria-hidden="true">▲</span></button>
-  <div id="results"></div>
+  <div id="results" aria-live="polite"></div>
   <p class="highlightLegend">黄色枠＝最強の5枚に採用／暗転＝その5枚に含まれないカード</p>
   <p class="note">引き分けは取り分を等分して計算</p>
   <div id="cats"></div>

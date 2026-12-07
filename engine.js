@@ -122,7 +122,7 @@
     const n = deck.length;
     const total = choose(n, m);
 
-    const cnt = new Float64Array(P * 5); // [p*5 + w] = 「w人同点で勝った」回数
+    const cnt = new Float64Array(P * (P + 1)); // [p*(P+1) + w] = 「w人同点で勝った」回数 (w は最大 P)
     const cat = new Float64Array(P * 9); // 最終役カテゴリの出現回数
     const catEq = new Float64Array(P * 9); // 最終役カテゴリに紐づけた equity の獲得点
     const sc = new Array(P);
@@ -144,7 +144,7 @@
         if (s > best) { best = s; w = 1; } else if (s === best) w++;
       }
       for (let p = 0; p < P; p++) if (sc[p] === best) {
-        cnt[p * 5 + w]++;
+        cnt[p * (P + 1) + w]++;
         catEq[p * 9 + (sc[p] >>> 20)] += 1 / w;
       }
       done++;
@@ -160,7 +160,7 @@
     const equity = [];
     for (let p = 0; p < P; p++) {
       let e = 0;
-      for (let w = 1; w <= 4; w++) e += cnt[p * 5 + w] / w;
+      for (let w = 1; w <= P; w++) e += cnt[p * (P + 1) + w] / w;
       equity.push((e / total) * 100);
     }
     return { equity, cats: catPct(cat, P, total), catEquity: catPct(catEq, P, total), total };

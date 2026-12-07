@@ -108,7 +108,19 @@
     }
     const flop = toks(parts[1] || ''), turn = toks(parts[2] || ''), river = toks(parts[3] || '');
     if (!flop || !turn || !river || flop.length > 3 || turn.length > 1 || river.length > 1) return null;
-    return { mode, n, opp, players, board: [...pad(flop, 3), ...pad(turn, 1), ...pad(river, 1)] };
+    // ストリートの欠けは不正。TurnはFlop3枚、RiverはTurnがそろってから。
+    // (Flopだけが1〜2枚の途中状態は、入力途中の正当な状態として受け付ける)
+    if (turn.length && flop.length !== 3) return null;
+    if (river.length && !turn.length) return null;
+    const board = [...pad(flop, 3), ...pad(turn, 1), ...pad(river, 1)];
+    // 重複カードは不正として弾く。黙って空欄に書き換えると、共有した局面が別物になる。
+    const seen = new Set();
+    for (const c of [...board, ...players.flat()]) {
+      if (c < 0) continue;
+      if (seen.has(c)) return null;
+      seen.add(c);
+    }
+    return { mode, n, opp, players, board };
   }
 
   /* ---------- 端末の保存内容 ----------
@@ -230,7 +242,9 @@
     const target = street === 0 ? [0, 1, 2] : [street === 1 ? 3 : 4];
     const used = new Set();
     ps.forEach((h) => h.forEach((c) => { if (c >= 0) used.add(c); }));
-    b.forEach((c) => { if (c >= 0) used.add(c); });
+    // 対象ストリートの現在のカードは引き直しのデッキに戻す (shuffleBoard と同じ意味論。
+    // 除外すると「今のカードだけ絶対に出ない」偏った引き直しになる)
+    b.forEach((c, i) => { if (c >= 0 && !target.includes(i)) used.add(c); });
     const deck = [];
     for (let c = 0; c < 52; c++) if (!used.has(c)) deck.push(c);
     for (let i = deck.length - 1; i > 0; i--) {
