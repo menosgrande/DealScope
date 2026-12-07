@@ -22,6 +22,9 @@ function split(pot,winners,awards,dealerSeat,seatCount){
  return pot;
 }
 function settle(all,scores,deadPot,dealerSeat){
+ // A missing or malformed score must not turn the best score into NaN and
+ // silently drop chips; treat it as the weakest possible score instead.
+ function scoreOf(p){var z=(scores||[]).find(function(x){return x&&x.p===p});return z&&Number.isFinite(z.s)?z.s:-1}
  var seatCount=all.reduce(function(max,p){return Math.max(max,(Number(p.seat)||0)+1)},0);
  deadPot=Math.max(0,Math.floor(Number(deadPot)||0));
  // Return an unmatched top contribution instead of treating it as a side pot.
@@ -48,8 +51,8 @@ function settle(all,scores,deadPot,dealerSeat){
  if(deadPot){
    var eligible=all.filter(function(p){return !p.fold&&!p.out});
    if(eligible.length){
-     var best=Math.max.apply(null,eligible.map(function(p){var z=scores.find(function(x){return x.p===p});return z&&z.s}));
-     var deadWinners=eligible.filter(function(p){var z=scores.find(function(x){return x.p===p});return z&&z.s===best});
+     var best=Math.max.apply(null,eligible.map(scoreOf));
+     var deadWinners=eligible.filter(function(p){return scoreOf(p)===best});
      split(deadPot,deadWinners,awards,dealerSeat,seatCount);
      winners=winners.concat(deadWinners);
      lastWinners=deadWinners;
@@ -61,8 +64,8 @@ function settle(all,scores,deadPot,dealerSeat){
    if(pot<=0){prev=level;return}
    var eligible=participants.filter(function(p){return !p.fold&&!p.out});
    if(eligible.length){
-     var best=Math.max.apply(null,eligible.map(function(p){var z=scores.find(function(x){return x.p===p});return z&&z.s}));
-     var w=eligible.filter(function(p){var z=scores.find(function(x){return x.p===p});return z&&z.s===best});
+     var best=Math.max.apply(null,eligible.map(scoreOf));
+     var w=eligible.filter(function(p){return scoreOf(p)===best});
      if(unallocated){
        split(unallocated,lastWinners.length?lastWinners:w,awards,dealerSeat,seatCount);
        unallocated=0;
