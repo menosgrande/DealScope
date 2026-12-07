@@ -24,18 +24,24 @@ self.onmessage = (e) => {
 
     const step = () => {
       if (id !== current) return;
-      const end = performance.now() + 12;
-      let progress = 0;
-      do {
-        const r = gen.next();
-        if (r.done) {
-          self.postMessage({ type: 'done', id, value: r.value });
-          return;
-        }
-        progress = r.value;
-      } while (performance.now() < end);
-      self.postMessage({ type: 'progress', id, progress });
-      setTimeout(step, 0);
+      try {
+        const end = performance.now() + 12;
+        let progress = 0;
+        do {
+          const r = gen.next();
+          if (r.done) {
+            self.postMessage({ type: 'done', id, value: r.value });
+            return;
+          }
+          progress = r.value;
+        } while (performance.now() < end);
+        self.postMessage({ type: 'progress', id, progress });
+        setTimeout(step, 0);
+      } catch (err) {
+        // Report mid-calculation failures instead of dying silently in a
+        // later timer tick; the page already handles type:'error'.
+        self.postMessage({ type: 'error', id, message: String(err && err.message || err) });
+      }
     };
     step();
   } catch (err) {

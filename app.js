@@ -244,7 +244,13 @@
     const saved = readSaved();
     const h = location.hash;
     const fromUrl = h.length > 1 ? S.decode(h) : null;
-    if (h.length > 1 && !fromUrl) { showNotice('リンクの内容を読み取れませんでした。入力を初期化しました。'); return; }
+    if (h.length > 1 && !fromUrl) {
+      // 壊れたリンクで保存済みの局面を消さない。保存があればそちらを表示する
+      // (この後の recompute()->save() が、保存状態のURLでハッシュを置き換える)
+      if (saved) { adopt(saved); showNotice('リンクの内容を読み取れませんでした。保存済みの局面を表示しています。'); }
+      else showNotice('リンクの内容を読み取れませんでした。入力を初期化しました。');
+      return;
+    }
     if (fromUrl) { adopt(saved && S.encode(saved) === h ? saved : fromUrl); return; }
     if (saved) adopt(saved);
   }
@@ -276,11 +282,11 @@
     if (c < 0) {
       // Flopがそろう前のTurn、Turnの前のRiver = まだ入力できない枠(薄く表示してタップしても動かない)
       const locked = !slotEnabled(s);
-      return `<span class="cardWrap"><button class="slot empty${act}${locked ? ' locked' : ''}" ${attr}${locked ? ' aria-disabled="true"' : ''} aria-label="未入力"></button>${mark}</span>`;
+      return `<span class="cardWrap"><button class="slot empty${act}${locked ? ' locked' : ''}" ${attr}${locked ? ' aria-disabled="true"' : ''} aria-label="${slotLabel(s)} 未入力${locked ? '（まだ入力できません）' : ''}"></button>${mark}</span>`;
     }
     const g = glow.size ? (glow.has(c) ? ' hit' : ' off') : '';
     return `<span class="cardWrap">` +
-      `<button class="slot filled s${c & 3}${g}${act}" ${attr}>${E.RANKS[c >> 2]}<small>${E.SUITS[c & 3]}</small></button>` +
+      `<button class="slot filled s${c & 3}${g}${act}" ${attr} aria-label="${slotLabel(s)} ${E.cardName(c)}">${E.RANKS[c >> 2]}<small>${E.SUITS[c & 3]}</small></button>` +
       `<button class="cardDelete${delVisible ? ' visible' : ''}" data-t="${s.t}" data-i="${s.i === undefined ? '' : s.i}" data-j="${s.j}" aria-label="${slotLabel(s)}を外す">×</button>` +
       mark +
       `</span>`;
@@ -292,6 +298,11 @@
   }
 
   function render() {
+    // #players / #board は作り直されるため、枠にフォーカスがあったら同じ枠へ戻す
+    // (キーボード操作でフォーカスが body に落ちて迷子になるのを防ぐ)
+    const ae = document.activeElement;
+    const focusSlot = ae && ae.classList && ae.classList.contains('slot')
+      ? { t: ae.dataset.t, i: ae.dataset.i, j: ae.dataset.j } : null;
     ensureActive();
     computeGlow();
     const emptyGuide = $('emptyGuide');
@@ -326,7 +337,7 @@
       ph += `<div class="playerGrid p${count()}" style="--players:${count()}" aria-label="プレイヤー">`;
       for (let i = 0; i < count(); i++) {
         ph += `<div class="pcol p${i}">
-          <div class="pheadname"  role="button" tabindex="0"><span class="pdot" aria-hidden="true">●</span><span>${displayPname(i)}</span></div>
+          <div class="pheadname" role="button" tabindex="0" data-player="${i}" aria-label="${pname(i)}のカードを選ぶ"><span class="pdot" aria-hidden="true">●</span><span>${displayPname(i)}</span></div>
           <div class="playerCardsRow"><div class="slots">${slotHTML({ t: 'p', i, j: 0 })}${slotHTML({ t: 'p', i, j: 1 })}</div><span class="playerTools"><button class="playerAction playerShuffle" data-player="${i}" data-action="shuffle" aria-label="${pname(i)}のハンドを引き直す" title="${pname(i)}だけ引き直す">↻</button><button class="playerAction playerClear" data-player="${i}" data-action="clear" aria-label="${pname(i)}のハンドを消去" title="${pname(i)}だけ消去">×</button></span></div>
           <div class="pr" data-i="${i}" ></div>
         </div>`;
@@ -350,11 +361,18 @@
         const c = +b.dataset.c;
         b.disabled = used.has(c) && c !== cur;
         b.classList.toggle('cur', c === cur);
+        b.setAttribute('aria-label', E.cardName(c) + (b.disabled ? '（使用中）' : ''));
+        b.title = b.disabled ? E.cardName(c) + ' は使用中です' : E.cardName(c);
       });
       $('clear').style.visibility = cur >= 0 ? 'visible' : 'hidden';
       $('pickUndo').disabled = !inputUndo;
     }
     renderResults(); // プレイヤー行を作り直すので、勝率も描き直す
+    if (focusSlot) {
+      const el = [...document.querySelectorAll('.slot')].find((b) =>
+        b.dataset.t === focusSlot.t && b.dataset.i === focusSlot.i && b.dataset.j === focusSlot.j);
+      if (el) el.focus();
+    }
   }
 
   function buildGrid() {
@@ -455,6 +473,30 @@
     let h = '';
     if (isRandom()) h += '<div class="note">vs ランダム' + state.opp + '人' + (res.mode === 'done' && res.approx ? '(近似値)' : '') + '</div>';
     if (res.mode === 'wait') h += '<div class="note">入力待ち — ボードはFlopの3枚がそろうと計算します</div>';
+    if (res.mode === 'calc') {
+      const pct = Math.round(Math.max(0, Math.min(1, res.progress || 0)) * 100);
+      h += '<div class="calcBox"><div class="calcBar" aria-hidden="true"><i id="calcProgressFill" style="width:' + pct + '%"></i></div>' +
+        '<span id="calcProgressText" class="calcText">計算中… ' + pct + '%</span>' +
+        '<button type="button" id="calcCancel" class="calcCancel">中止</button></div>';
+    }
+    if (res.mode === 'none' && res.cancelled) {
+      h += '<div class="note">計算を中止しました。入力を変えると再計算します</div>';
+    } else if (res.mode === 'none') {
+      // どの枠が足りないかを具体的に出す (「—」だけだと次に何をすればよいか分からない)
+      const anyInput = state.players.slice(0, count()).some((hh) => hh.some((c) => c >= 0)) || state.board.some((c) => c >= 0);
+      if (anyInput) {
+        const missing = [];
+        for (let i = 0; i < count(); i++) {
+          const lack = state.players[i].filter((c) => c < 0).length;
+          if (lack) missing.push(pname(i) + ' のハンドがあと' + lack + '枚');
+        }
+        if (missing.length) h += '<div class="note">入力待ち — ' + missing.join('、') + 'です</div>';
+      }
+    }
+    if (res.mode === 'done') {
+      const label = res.eq.map((v, i) => pname(i) + ' ' + (res.approx ? '約' : '') + v.toFixed(1) + '%').join('、');
+      h += '<span class="srOnly">勝率 ' + label + '</span>';
+    }
     $('results').innerHTML = h;
     renderCats();
     renderBoardTexture();
@@ -546,6 +588,49 @@
     }
   }
 
+  function calcFailed(message) {
+    res = { mode: 'none', eq: [], approx: false };
+    renderResults();
+    // 勝率が黙って消えるだけだと理由が分からないので、画面にも出す
+    showNotice('計算でエラーが発生しました。入力を変えると再計算します。');
+    console.error('DealScope calc:', message);
+  }
+
+  function updateProgress() {
+    const fill = $('calcProgressFill');
+    if (!fill) return;
+    const pct = Math.round(Math.max(0, Math.min(1, res.progress || 0)) * 100);
+    fill.style.width = pct + '%';
+    const txt = $('calcProgressText');
+    if (txt) txt.textContent = '計算中… ' + pct + '%';
+  }
+
+  // Worker が作れない環境 (file:// など) では、同じ generator をメインスレッドで
+  // 時間分割して回す。結果は Worker 経路と同一。
+  function runFallback(kind, hands, board, opp, id, onDone) {
+    let gen;
+    try {
+      gen = kind === 'exact' ? E.exactGen(hands, board)
+        : kind === 'exactVsRandom' ? E.exactVsRandomGen(hands[0], board)
+        : E.monteCarloVsRandomGen(hands[0], board, opp, RANDOM_TRIALS);
+    } catch (err) { calcFailed(err && err.message || err); return; }
+    const step = () => {
+      if (id !== job) return; // 入力が変わった / 中止された
+      try {
+        const end = performance.now() + 12;
+        for (;;) {
+          const r = gen.next();
+          if (r.done) { onDone(r.value); return; }
+          res.progress = r.value;
+          if (performance.now() >= end) break;
+        }
+        updateProgress();
+        setTimeout(step, 0);
+      } catch (err) { calcFailed(err && err.message || err); }
+    };
+    step();
+  }
+
   function recompute() {
     hideToast();
     save();
@@ -561,11 +646,13 @@
     const board = boardCards();
     if (board === null) { res = { mode: 'wait', eq: [], approx: false }; renderResults(); return; }
 
-    res = { mode: 'calc', eq: [], approx: false };
+    res = { mode: 'calc', eq: [], approx: false, progress: 0 };
     renderResults();
 
     const rand = isRandom(), opp = state.opp;
     const exact = !rand || (opp === 1 && board.length >= 3);
+    const kind = exact ? (rand ? 'exactVsRandom' : 'exact') : 'monteCarloVsRandom';
+    let cacheKey = null;
 
     // ExactだけCanonical Keyに接続する。Monte Carloは乱数性を維持するためCacheしない。
     if (exact) {
@@ -576,79 +663,46 @@
         calculationMode: 'exact',
         opponentCount: rand ? opp : null,
       });
-      const cacheKey = S.canonicalKey(canonical);
+      cacheKey = S.canonicalKey(canonical);
       const cached = C.get(cacheKey);
       if (cached) {
         res = { mode: 'done', eq: cached.equity, cats: cached.cats, catEquity: cached.catEquity, approx: false, rand, opp };
         renderResults();
         return;
       }
-
-      calcWorker = new Worker('worker.js');
-      const worker = calcWorker;
-      worker.onmessage = (e) => {
-        const m = e.data || {};
-        if (id !== job || worker !== calcWorker) return;
-        if (m.type === 'done') {
-          calcWorker = null;
-          worker.terminate();
-          C.set(cacheKey, m.value);
-          res = { mode: 'done', eq: m.value.equity, cats: m.value.cats, catEquity: m.value.catEquity, approx: false, rand, opp };
-          renderResults();
-        } else if (m.type === 'error') {
-          calcWorker = null;
-          worker.terminate();
-          res = { mode: 'none', eq: [], approx: false };
-          renderResults();
-          console.error('DealScope worker:', m.message);
-        }
-      };
-      worker.onerror = (e) => {
-        if (id !== job || worker !== calcWorker) return;
-        calcWorker = null;
-        worker.terminate();
-        res = { mode: 'none', eq: [], approx: false };
-        renderResults();
-        console.error('DealScope worker error:', e.message || e);
-      };
-      worker.postMessage({ type: 'start', kind: rand ? 'exactVsRandom' : 'exact', hands, board });
-      return;
     }
 
-    calcWorker = new Worker('worker.js');
-    const worker = calcWorker;
+    const onDone = (value) => {
+      if (exact) C.set(cacheKey, value);
+      res = { mode: 'done', eq: value.equity, cats: value.cats, catEquity: value.catEquity, approx: !exact, rand, opp };
+      renderResults();
+    };
+
+    let worker = null;
+    try { worker = new Worker('worker.js'); } catch (e) { worker = null; }
+    if (!worker) { runFallback(kind, hands, board, opp, id, onDone); return; }
+    calcWorker = worker;
     worker.onmessage = (e) => {
       const m = e.data || {};
       if (id !== job || worker !== calcWorker) return;
-      if (m.type === 'done') {
+      if (m.type === 'progress') { res.progress = m.progress; updateProgress(); }
+      else if (m.type === 'done') {
         calcWorker = null;
         worker.terminate();
-        res = { mode: 'done', eq: m.value.equity, cats: m.value.cats, catEquity: m.value.catEquity, approx: true, rand, opp };
-        renderResults();
+        onDone(m.value);
       } else if (m.type === 'error') {
         calcWorker = null;
         worker.terminate();
-        res = { mode: 'none', eq: [], approx: false };
-        renderResults();
-        console.error('DealScope worker:', m.message);
+        calcFailed(m.message);
       }
     };
     worker.onerror = (e) => {
       if (id !== job || worker !== calcWorker) return;
       calcWorker = null;
       worker.terminate();
-      res = { mode: 'none', eq: [], approx: false };
-      renderResults();
-      console.error('DealScope worker error:', e.message || e);
+      calcFailed(e.message || e);
     };
-    worker.postMessage({
-      type: 'start',
-      kind: 'monteCarloVsRandom',
-      hands,
-      board,
-      opponents: opp,
-      trials: RANDOM_TRIALS,
-    });
+    worker.postMessage({ type: 'start', kind, hands, board, opponents: opp, trials: RANDOM_TRIALS });
   }
 
   function updatePotOddsDisplay() {
@@ -707,6 +761,30 @@
 
   $('board').addEventListener('click', onSlotClick);
   $('players').addEventListener('click', onSlotClick);
+  $('results').addEventListener('click', (e) => {
+    if (!e.target.closest('#calcCancel')) return;
+    job++; // フォールバック計算の step も止める
+    stopWorker();
+    res = { mode: 'none', eq: [], approx: false, cancelled: true };
+    renderResults();
+  });
+  // プレイヤー名 (role=button) はそのプレイヤーの枠でピッカーを開く
+  function openPlayer(i) {
+    const slotsOf = [{ t: 'p', i, j: 0 }, { t: 'p', i, j: 1 }];
+    state.active = slotsOf.find((s) => get(s) < 0) || slotsOf[0];
+    inputUndo = null;
+    state.deleteTarget = get(state.active) >= 0 ? state.active : null;
+    state.open = true;
+    render();
+  }
+  $('players').addEventListener('click', (e) => {
+    const ph = e.target.closest('.pheadname');
+    if (ph) openPlayer(+ph.dataset.player);
+  });
+  $('players').addEventListener('keydown', (e) => {
+    const ph = e.target.closest && e.target.closest('.pheadname');
+    if (ph && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); openPlayer(+ph.dataset.player); }
+  });
   // ピッカーの外側をクリック／タップしたら閉じる。
   // pointerdown を使うことで、枠をタップした場合はその後の slot click で自然に再オープンできる。
   document.addEventListener('pointerdown', (e) => {
@@ -835,9 +913,11 @@
   let undo = null, undoHistory = [], toastTimer = 0;
   let inputUndo = null;
   function rememberUndo(prev) { undoHistory.push(prev); if (undoHistory.length > 3) undoHistory.shift(); undo = prev; }
-  function hideToast() { clearTimeout(toastTimer); undo = null; $('toast').hidden = true; $('toastUndo').hidden = false; }
+  function hideToast() { clearTimeout(toastTimer); undo = null; $('toast').hidden = true; $('toastUndo').hidden = false; $('toastMsg').classList.remove('notice'); }
   function showNotice(message) {
     clearTimeout(toastTimer); undo = null;
+    // toastMsg は通常 srOnly (読み上げ専用) だが、通知は目で見える形でも出す
+    $('toastMsg').classList.add('notice');
     $('toastMsg').textContent = message;
     $('toastUndo').hidden = true;
     $('toast').hidden = false;
@@ -845,6 +925,7 @@
   }
   function showUndo(prev, message) {
     clearTimeout(toastTimer); rememberUndo(prev);
+    $('toastMsg').classList.remove('notice');
     $('toastMsg').textContent = message;
     $('toastUndo').hidden = false;
     $('toast').hidden = false;
@@ -994,11 +1075,9 @@
     const d = S.decode(location.hash);
     if (!d) {
       if (location.hash.length > 1) {
-        state.mode = 'known'; state.n = 2; state.opp = 1;
-        state.players = S.emptyHands(); state.board = S.emptyBoard();
-        state.active = { t: 'p', i: 0, j: 0 }; state.open = false; state.deleteTarget = null;
-        render(); recompute();
-        showNotice('リンクの内容を読み取れませんでした。入力を初期化しました。');
+        // 不正なURLで現在の局面を消さない。URLだけ現在の局面に戻す
+        showNotice('リンクの内容を読み取れませんでした。現在の局面のままにしています。');
+        save();
       }
       return;
     }
